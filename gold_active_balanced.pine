@@ -1,0 +1,85 @@
+//@version=5
+strategy("Gold Active Balanced FINAL v2 FIXED + Alerts + 4 MAs", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+
+// ===== INPUTS =====
+rsiPeriod = input.int(14, "RSI Period")
+rsiLow    = input.int(48, "RSI Pullback Low")
+rsiHigh   = input.int(60, "RSI Pullback High")
+
+macdFast   = input.int(12, "MACD Fast")
+macdSlow   = input.int(26, "MACD Slow")
+macdSignal = input.int(9,  "MACD Signal")
+
+emaFastLen = input.int(50,  "EMA 50")
+emaSlowLen = input.int(200, "EMA 200")
+
+atrLen    = input.int(14, "ATR Length")
+slATR     = input.float(1.0, "SL ATR")
+trailATR  = input.float(1.2, "Trailing ATR")
+
+cooldownBars = input.int(12, "Cooldown Bars")
+
+// ===== CALCULATIONS =====
+ema50  = ta.ema(close, emaFastLen)
+ema200 = ta.ema(close, emaSlowLen)
+sma200 = ta.sma(close, 200)
+vwap   = ta.vwap(hlc3)
+
+rsi   = ta.rsi(close, rsiPeriod)
+rsiMA = ta.sma(rsi, 5)
+
+[macdLine, macdSig, macdHist] = ta.macd(close, macdFast, macdSlow, macdSignal)
+atr = ta.atr(atrLen)
+
+// ===== COOLDOWN =====
+var int lastBuyBar = na
+canBuy = na(lastBuyBar) or bar_index - lastBuyBar > cooldownBars
+
+// ===== TREND =====
+trendUp = close > ema200 and ema50 > ema200
+
+// ===== BUY SIGNAL =====
+buySignal = canBuy and trendUp and close > ema50 and close[1] > ema50 and rsi > rsiLow and rsi < rsiHigh and rsi > rsiMA and close > high[1] and low > low[1] and macdLine > macdSig and macdLine > macdLine[1]
+
+// ===== ENTRY =====
+if buySignal
+    strategy.entry("BUY", strategy.long)
+    lastBuyBar := bar_index
+
+// ===== EXIT (TRAILING ONLY) =====
+if strategy.position_size > 0
+    strategy.exit("EXIT", "BUY", stop=strategy.position_avg_price - atr * slATR, trail_points=atr * trailATR)
+
+// ===== ALERTS (ONCE PER SIGNAL) =====
+entryAlert = buySignal and barstate.isconfirmed
+exitAlert = strategy.position_size == 0 and strategy.position_size[1] > 0 and barstate.isconfirmed
+
+if entryAlert
+    alert("BUY GOLD @ " + str.tostring(close), alert.freq_once_per_bar_close)
+
+if exitAlert
+    alert("EXIT GOLD @ " + str.tostring(close), alert.freq_once_per_bar_close)
+
+alertcondition(entryAlert, title="Buy Alert", message="BUY GOLD @ {{close}}")
+alertcondition(exitAlert, title="Exit Alert", message="EXIT GOLD @ {{close}}")
+
+// ===== STYLE INPUTS =====
+ema50Color  = input.color(color.orange, "EMA 50 Color")
+ema50Width  = input.int(2, "EMA 50 Width", minval=1)
+
+ema200Color = input.color(color.blue, "EMA 200 Color")
+ema200Width = input.int(2, "EMA 200 Width", minval=1)
+
+sma200Color = input.color(color.yellow, "SMA 200 Color")
+sma200Width = input.int(2, "SMA 200 Width", minval=1)
+
+vwapColor   = input.color(color.gray, "VWAP Color")
+vwapWidth   = input.int(2, "VWAP Width", minval=1)
+
+// ===== PLOTS =====
+plot(ema50,  color=ema50Color,  linewidth=ema50Width,  title="EMA 50")
+plot(ema200, color=ema200Color, linewidth=ema200Width, title="EMA 200")
+plot(sma200, color=sma200Color, linewidth=sma200Width, title="SMA 200")
+plot(vwap,   color=vwapColor,   linewidth=vwapWidth,   title="VWAP")
+
+plotshape(buySignal, location=location.belowbar, style=shape.labelup, text="BUY", color=color.green, size=size.small)
