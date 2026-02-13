@@ -1,85 +1,92 @@
 //@version=5
-strategy("Gold Active Balanced FINAL v2 FIXED + Alerts + 4 MAs", overlay=true, default_qty_type=strategy.percent_of_equity, default_qty_value=10)
+strategy("Portfolio PRO V2 – Dynamic Risk + ADX Filter", overlay=true, pyramiding=0, initial_capital=10000, default_qty_type=strategy.fixed)
 
 // ===== INPUTS =====
-rsiPeriod = input.int(14, "RSI Period")
-rsiLow    = input.int(48, "RSI Pullback Low")
-rsiHigh   = input.int(60, "RSI Pullback High")
+atrLen = input.int(14, "ATR Length", minval=1, tooltip="ATR period used for volatility, stop-loss, and take-profit calculations.")
+adxLen = input.int(14, "ADX Length", minval=1, tooltip="ADX lookback length to measure trend strength.")
+adxMin = input.int(18, "Minimum ADX", minval=1, tooltip="Minimum ADX value required before entries are allowed.")
 
-macdFast   = input.int(12, "MACD Fast")
-macdSlow   = input.int(26, "MACD Slow")
-macdSignal = input.int(9,  "MACD Signal")
+pullbackRisk = input.float(1.5, "Pullback Risk %", minval=0.1, step=0.1, tooltip="Percent of current equity risked per pullback trade.")
+breakoutRisk = input.float(1.0, "Breakout Risk %", minval=0.1, step=0.1, tooltip="Percent of current equity risked per breakout trade.")
 
-emaFastLen = input.int(50,  "EMA 50")
-emaSlowLen = input.int(200, "EMA 200")
+pullbackSL = input.float(1.0, "Pullback SL ATR", minval=0.1, step=0.1, tooltip="Pullback stop-loss distance in ATR multiples.")
+pullbackTP = input.float(2.0, "Pullback TP ATR", minval=0.1, step=0.1, tooltip="Pullback take-profit distance in ATR multiples.")
 
-atrLen    = input.int(14, "ATR Length")
-slATR     = input.float(1.0, "SL ATR")
-trailATR  = input.float(1.2, "Trailing ATR")
+breakoutSL = input.float(1.2, "Breakout SL ATR", minval=0.1, step=0.1, tooltip="Breakout stop-loss distance in ATR multiples.")
+breakoutTP = input.float(3.0, "Breakout TP ATR", minval=0.1, step=0.1, tooltip="Breakout take-profit distance in ATR multiples.")
 
-cooldownBars = input.int(12, "Cooldown Bars")
-
-// ===== CALCULATIONS =====
-ema50  = ta.ema(close, emaFastLen)
-ema200 = ta.ema(close, emaSlowLen)
+// ===== INDICATORS 1H =====
+ema50 = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
 sma200 = ta.sma(close, 200)
-vwap   = ta.vwap(hlc3)
 
-rsi   = ta.rsi(close, rsiPeriod)
-rsiMA = ta.sma(rsi, 5)
+rsi = ta.rsi(close, 14)
+[macdLine, macdSig, macdHist] = ta.macd(close, 12, 26, 9)
 
-[macdLine, macdSig, macdHist] = ta.macd(close, macdFast, macdSlow, macdSignal)
 atr = ta.atr(atrLen)
+adx = ta.adx(adxLen)
 
-// ===== COOLDOWN =====
-var int lastBuyBar = na
-canBuy = na(lastBuyBar) or bar_index - lastBuyBar > cooldownBars
+// ===== 4H FILTER =====
+ema50_4h = request.security(syminfo.tickerid, "240", ta.ema(close, 50))
+ema200_4h = request.security(syminfo.tickerid, "240", ta.ema(close, 200))
+rsi_4h = request.security(syminfo.tickerid, "240", ta.rsi(close, 14))
 
-// ===== TREND =====
-trendUp = close > ema200 and ema50 > ema200
+trend4H = ema50_4h > ema200_4h and rsi_4h > 50
 
-// ===== BUY SIGNAL =====
-buySignal = canBuy and trendUp and close > ema50 and close[1] > ema50 and rsi > rsiLow and rsi < rsiHigh and rsi > rsiMA and close > high[1] and low > low[1] and macdLine > macdSig and macdLine > macdLine[1]
+// ===== POSITION SIZE FUNCTION =====
+calcSize(riskPercent, stopDist) =>
+    riskAmount = strategy.equity * (riskPercent / 100)
+    qty = riskAmount / stopDist
+    qty
+
+// ===== CONDITIONS =====
+pullbackCond = trend4H and adx > adxMin and close > ema200 and close <= ema50 * 1.01 and rsi > 45 and rsi < 55 and macdLine > macdSig
+
+breakoutCond = trend4H and adx > adxMin and close > ta.highest(high, 10)[1] and rsi > 55 and rsi < 68 and macdHist > 0
 
 // ===== ENTRY =====
-if buySignal
-    strategy.entry("BUY", strategy.long)
-    lastBuyBar := bar_index
+if strategy.position_size == 0
+    if pullbackCond
+        stopDist = atr * pullbackSL
+        qty = calcSize(pullbackRisk, stopDist)
+        strategy.entry("Pullback", strategy.long, qty=qty)
+    else if breakoutCond
+        stopDist = atr * breakoutSL
+        qty = calcSize(breakoutRisk, stopDist)
+        strategy.entry("Breakout", strategy.long, qty=qty)
 
-// ===== EXIT (TRAILING ONLY) =====
+// ===== EXIT =====
 if strategy.position_size > 0
-    strategy.exit("EXIT", "BUY", stop=strategy.position_avg_price - atr * slATR, trail_points=atr * trailATR)
+    isPB = strategy.opentrades.entry_id(0) == "Pullback"
+    isBO = strategy.opentrades.entry_id(0) == "Breakout"
 
-// ===== ALERTS (ONCE PER SIGNAL) =====
-entryAlert = buySignal and barstate.isconfirmed
-exitAlert = strategy.position_size == 0 and strategy.position_size[1] > 0 and barstate.isconfirmed
+    if isPB
+        stopLevel = strategy.position_avg_price - atr * pullbackSL
+        takeLevel = strategy.position_avg_price + atr * pullbackTP
+        strategy.exit("PB Exit", from_entry="Pullback", stop=stopLevel, limit=takeLevel)
 
-if entryAlert
-    alert("BUY GOLD @ " + str.tostring(close), alert.freq_once_per_bar_close)
+    if isBO
+        stopLevel = strategy.position_avg_price - atr * breakoutSL
+        takeLevel = strategy.position_avg_price + atr * breakoutTP
+        strategy.exit("BO Exit", from_entry="Breakout", stop=stopLevel, limit=takeLevel)
 
-if exitAlert
-    alert("EXIT GOLD @ " + str.tostring(close), alert.freq_once_per_bar_close)
+// ===== ALERTS =====
+pullbackSignal = pullbackCond and strategy.position_size == 0 and barstate.isconfirmed
+breakoutSignal = breakoutCond and strategy.position_size == 0 and barstate.isconfirmed
 
-alertcondition(entryAlert, title="Buy Alert", message="BUY GOLD @ {{close}}")
-alertcondition(exitAlert, title="Exit Alert", message="EXIT GOLD @ {{close}}")
+if pullbackSignal
+    alert("Pullback Signal: " + syminfo.ticker + " @ " + str.tostring(close), alert.freq_once_per_bar_close)
 
-// ===== STYLE INPUTS =====
-ema50Color  = input.color(color.orange, "EMA 50 Color")
-ema50Width  = input.int(2, "EMA 50 Width", minval=1)
+if breakoutSignal
+    alert("Breakout Signal: " + syminfo.ticker + " @ " + str.tostring(close), alert.freq_once_per_bar_close)
 
-ema200Color = input.color(color.blue, "EMA 200 Color")
-ema200Width = input.int(2, "EMA 200 Width", minval=1)
+alertcondition(pullbackSignal, title="Pullback Signal", message="Pullback Signal on {{ticker}} @ {{close}}")
+alertcondition(breakoutSignal, title="Breakout Signal", message="Breakout Signal on {{ticker}} @ {{close}}")
 
-sma200Color = input.color(color.yellow, "SMA 200 Color")
-sma200Width = input.int(2, "SMA 200 Width", minval=1)
+// ===== VISUAL =====
+plot(ema50, color=color.orange, linewidth=2, title="EMA 50")
+plot(ema200, color=color.blue, linewidth=2, title="EMA 200")
+plot(sma200, color=color.yellow, linewidth=2, title="SMA 200")
 
-vwapColor   = input.color(color.gray, "VWAP Color")
-vwapWidth   = input.int(2, "VWAP Width", minval=1)
-
-// ===== PLOTS =====
-plot(ema50,  color=ema50Color,  linewidth=ema50Width,  title="EMA 50")
-plot(ema200, color=ema200Color, linewidth=ema200Width, title="EMA 200")
-plot(sma200, color=sma200Color, linewidth=sma200Width, title="SMA 200")
-plot(vwap,   color=vwapColor,   linewidth=vwapWidth,   title="VWAP")
-
-plotshape(buySignal, location=location.belowbar, style=shape.labelup, text="BUY", color=color.green, size=size.small)
+plotshape(pullbackCond, location=location.belowbar, style=shape.labelup, color=color.green, text="PB", title="Pullback Setup")
+plotshape(breakoutCond, location=location.belowbar, style=shape.labelup, color=color.teal, text="BO", title="Breakout Setup")
